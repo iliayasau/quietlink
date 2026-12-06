@@ -196,3 +196,74 @@ test("declined guest loses room access and used invitation cannot be replayed", 
     await guest.context.close();
   }
 });
+
+test("restores two-way media after the guest loses signaling", async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  await login(page, "Avery");
+  await page
+    .getByRole("button", { name: "Enable camera & microphone" })
+    .click();
+  await page.getByRole("button", { name: "Create a private room" }).click();
+  const invitation = await page
+    .getByLabel("Private invitation link")
+    .inputValue();
+  const guest = await newGuest(browser, baseURL!);
+  const signaling = new RegExp("/api/rooms/[^/]+/signal$");
+  let disconnect: (() => Promise<void>) | undefined;
+  let attempts = 0;
+  try {
+    await guest.page.routeWebSocket(signaling, (socket) => {
+      const server = socket.connectToServer();
+      attempts++;
+      if (attempts === 1) {
+        disconnect = async () => {
+          await server.close({
+            code: 1000,
+            reason: "Test transport interruption",
+          });
+        };
+      }
+    });
+    await guest.page.goto(invitation);
+    await guest.page
+      .getByRole("button", { name: "Enable camera & microphone" })
+      .click();
+    await guest.page.getByRole("button", { name: "Request to join" }).click();
+    await page.getByRole("button", { name: "Accept", exact: true }).click();
+
+    const expectMedia = async (participant: Page) => {
+      await expect(participant.locator(".connection-label")).toHaveText(
+        "Connected",
+      );
+      await expect
+        .poll(() =>
+          participant
+            .locator('video[aria-label="Guest video"]')
+            .evaluate((video: HTMLVideoElement) => video.videoWidth),
+        )
+        .toBeGreaterThan(0);
+    };
+    await Promise.all([expectMedia(page), expectMedia(guest.page)]);
+    expect(attempts).toBe(1);
+    if (!disconnect) throw new Error("Guest signaling was not connected");
+    await disconnect();
+    await expect(guest.page.locator(".connection-label")).toHaveText(
+      "Reconnecting",
+    );
+    await expect.poll(() => attempts).toBe(2);
+    await Promise.all([expectMedia(page), expectMedia(guest.page)]);
+  } finally {
+    const response = await guest.page.request.get("/api/me");
+    if (response.ok()) {
+      const me = await response.json();
+      await guest.page.request.post("/api/logout", {
+        headers: { Origin: baseURL!, "X-CSRF-Token": me.csrf },
+        data: {},
+      });
+    }
+    await guest.context.close();
+  }
+});
