@@ -24,12 +24,17 @@ async function login(page: Page, name: string) {
   await page.getByRole("button", { name: "Continue to QuietLink" }).click();
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
 }
-async function newGuest(browser: Browser, baseURL: string) {
+async function newGuest(
+  browser: Browser,
+  baseURL: string,
+  setup?: (page: Page) => Promise<void>,
+) {
   const context = await browser.newContext({
     baseURL,
     permissions: ["camera", "microphone"],
   });
   const page = await context.newPage();
+  await setup?.(page);
   await login(page, "Jordan");
   return { page, context };
 }
@@ -184,6 +189,100 @@ test("declined guest loses room access and used invitation cannot be replayed", 
       .click();
     await guest.page.getByRole("button", { name: "Request to join" }).click();
     await expect(guest.page.getByRole("alert")).toContainText("already used");
+  } finally {
+    const response = await guest.page.request.get("/api/me");
+    if (response.ok()) {
+      const me = await response.json();
+      await guest.page.request.post("/api/logout", {
+        headers: { Origin: baseURL!, "X-CSRF-Token": me.csrf },
+        data: {},
+      });
+    }
+    await guest.context.close();
+  }
+});
+
+test("restores two-way media after the guest loses signaling", async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  await login(page, "Avery");
+  await page
+    .getByRole("button", { name: "Enable camera & microphone" })
+    .click();
+  await page.getByRole("button", { name: "Create a private room" }).click();
+  const invitation = await page
+    .getByLabel("Private invitation link")
+    .inputValue();
+  const guest = await newGuest(browser, baseURL!, async (guestPage) => {
+    await guestPage.addInitScript(() => {
+      const sockets: WebSocket[] = [];
+      const NativeWebSocket = window.WebSocket;
+      window.WebSocket = class extends NativeWebSocket {
+        constructor(url: string | URL, protocols?: string | string[]) {
+          super(url, protocols);
+          if (
+            /^\/api\/rooms\/[^/]+\/signal$/.test(new URL(this.url).pathname)
+          ) {
+            sockets.push(this);
+          }
+        }
+      };
+      Object.defineProperty(window, "quietLinkTestSockets", { value: sockets });
+    });
+  });
+  try {
+    await guest.page.goto(invitation);
+    await guest.page
+      .getByRole("button", { name: "Enable camera & microphone" })
+      .click();
+    await guest.page.getByRole("button", { name: "Request to join" }).click();
+    await page.getByRole("button", { name: "Accept", exact: true }).click();
+
+    const expectMedia = async (participant: Page) => {
+      await expect(participant.locator(".connection-label")).toHaveText(
+        "Connected",
+      );
+      await expect
+        .poll(() =>
+          participant
+            .locator('video[aria-label="Guest video"]')
+            .evaluate((video: HTMLVideoElement) => video.videoWidth),
+        )
+        .toBeGreaterThan(0);
+    };
+    await Promise.all([expectMedia(page), expectMedia(guest.page)]);
+    const sockets = await guest.page.evaluateHandle(
+      () =>
+        (window as Window & { quietLinkTestSockets?: WebSocket[] })
+          .quietLinkTestSockets ?? [],
+    );
+    const interruptedIndex = await sockets.evaluate((connections) => {
+      const active = connections.filter(
+        (connection) => connection.readyState === WebSocket.OPEN,
+      );
+      if (active.length !== 1)
+        throw new Error("Expected one open guest signaling socket");
+      active[0].close(1000, "Test transport interruption");
+      return connections.indexOf(active[0]);
+    });
+    await expect(guest.page.locator(".connection-label")).toHaveText(
+      "Reconnecting",
+    );
+    await expect
+      .poll(() =>
+        sockets.evaluate(
+          (connections, index) =>
+            connections[index]?.readyState === WebSocket.CLOSED &&
+            connections
+              .slice(index + 1)
+              .some((connection) => connection.readyState === WebSocket.OPEN),
+          interruptedIndex,
+        ),
+      )
+      .toBe(true);
+    await Promise.all([expectMedia(page), expectMedia(guest.page)]);
   } finally {
     const response = await guest.page.request.get("/api/me");
     if (response.ok()) {
