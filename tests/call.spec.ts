@@ -24,12 +24,17 @@ async function login(page: Page, name: string) {
   await page.getByRole("button", { name: "Continue to QuietLink" }).click();
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
 }
-async function newGuest(browser: Browser, baseURL: string) {
+async function newGuest(
+  browser: Browser,
+  baseURL: string,
+  setup?: (page: Page) => Promise<void>,
+) {
   const context = await browser.newContext({
     baseURL,
     permissions: ["camera", "microphone"],
   });
   const page = await context.newPage();
+  await setup?.(page);
   await login(page, "Jordan");
   return { page, context };
 }
@@ -210,9 +215,8 @@ test("restores two-way media after the guest loses signaling", async ({
   const invitation = await page
     .getByLabel("Private invitation link")
     .inputValue();
-  const guest = await newGuest(browser, baseURL!);
-  try {
-    await guest.page.addInitScript(() => {
+  const guest = await newGuest(browser, baseURL!, async (guestPage) => {
+    await guestPage.addInitScript(() => {
       const sockets: WebSocket[] = [];
       const NativeWebSocket = window.WebSocket;
       window.WebSocket = class extends NativeWebSocket {
@@ -227,6 +231,8 @@ test("restores two-way media after the guest loses signaling", async ({
       };
       Object.defineProperty(window, "quietLinkTestSockets", { value: sockets });
     });
+  });
+  try {
     await guest.page.goto(invitation);
     await guest.page
       .getByRole("button", { name: "Enable camera & microphone" })
