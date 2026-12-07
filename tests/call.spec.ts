@@ -211,21 +211,21 @@ test("restores two-way media after the guest loses signaling", async ({
     .getByLabel("Private invitation link")
     .inputValue();
   const guest = await newGuest(browser, baseURL!);
-  const signaling = new RegExp("/api/rooms/[^/]+/signal$");
-  let disconnect: (() => Promise<void>) | undefined;
-  let attempts = 0;
   try {
-    await guest.page.routeWebSocket(signaling, (socket) => {
-      const server = socket.connectToServer();
-      attempts++;
-      if (attempts === 1) {
-        disconnect = async () => {
-          await server.close({
-            code: 1000,
-            reason: "Test transport interruption",
-          });
-        };
-      }
+    await guest.page.addInitScript(() => {
+      const sockets: WebSocket[] = [];
+      const NativeWebSocket = window.WebSocket;
+      window.WebSocket = class extends NativeWebSocket {
+        constructor(url: string | URL, protocols?: string | string[]) {
+          super(url, protocols);
+          if (
+            /^\/api\/rooms\/[^/]+\/signal$/.test(new URL(this.url).pathname)
+          ) {
+            sockets.push(this);
+          }
+        }
+      };
+      Object.defineProperty(window, "quietLinkTestSockets", { value: sockets });
     });
     await guest.page.goto(invitation);
     await guest.page
@@ -247,13 +247,35 @@ test("restores two-way media after the guest loses signaling", async ({
         .toBeGreaterThan(0);
     };
     await Promise.all([expectMedia(page), expectMedia(guest.page)]);
-    expect(attempts).toBe(1);
-    if (!disconnect) throw new Error("Guest signaling was not connected");
-    await disconnect();
+    const sockets = await guest.page.evaluateHandle(
+      () =>
+        (window as Window & { quietLinkTestSockets?: WebSocket[] })
+          .quietLinkTestSockets ?? [],
+    );
+    const interruptedIndex = await sockets.evaluate((connections) => {
+      const active = connections.filter(
+        (connection) => connection.readyState === WebSocket.OPEN,
+      );
+      if (active.length !== 1)
+        throw new Error("Expected one open guest signaling socket");
+      active[0].close(1000, "Test transport interruption");
+      return connections.indexOf(active[0]);
+    });
     await expect(guest.page.locator(".connection-label")).toHaveText(
       "Reconnecting",
     );
-    await expect.poll(() => attempts).toBe(2);
+    await expect
+      .poll(() =>
+        sockets.evaluate(
+          (connections, index) =>
+            connections[index]?.readyState === WebSocket.CLOSED &&
+            connections
+              .slice(index + 1)
+              .some((connection) => connection.readyState === WebSocket.OPEN),
+          interruptedIndex,
+        ),
+      )
+      .toBe(true);
     await Promise.all([expectMedia(page), expectMedia(guest.page)]);
   } finally {
     const response = await guest.page.request.get("/api/me");
