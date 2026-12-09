@@ -7,6 +7,7 @@ type Signal = {
   candidate?: RTCIceCandidateInit;
 };
 type NegotiationQueue = { messages: Signal[]; processing: boolean };
+const restoringCall = "Restoring your call";
 
 export function useCall(
   room: Room | null,
@@ -69,7 +70,7 @@ export function useCall(
           setState("Connected");
         }
         if (current.connectionState === "connecting")
-          setState("Connecting securely");
+          setState(retries > 0 ? restoringCall : "Connecting securely");
         if (current.connectionState === "disconnected") {
           setState("Connection interrupted");
           clearTimeout(timeout);
@@ -190,7 +191,9 @@ export function useCall(
           epoch = message.epoch;
           discardQueue();
           reset();
-          setState("Waiting for the other person");
+          setState(
+            retries > 0 ? restoringCall : "Waiting for the other person",
+          );
           if (room.role === "guest") {
             create();
             send({ type: "ready" });
