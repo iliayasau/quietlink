@@ -243,3 +243,74 @@ for (const boundary of [
     }
   });
 }
+
+test("keeps recovery visible while the new peer connection is negotiating", async ({
+  page,
+}) => {
+  await account(page);
+  await page.routeWebSocket("**/api/rooms/lifecycle/signal", (socket) => {
+    socket.send(JSON.stringify({ type: "reset", epoch: 1 }));
+  });
+  await page.addInitScript(() => {
+    const sockets: WebSocket[] = [];
+    let setPeerState: (state: RTCPeerConnectionState) => void;
+    const NativeSocket = window.WebSocket;
+    window.WebSocket = class extends NativeSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        sockets.push(this);
+      }
+    };
+    class Peer {
+      connectionState: RTCPeerConnectionState = "new";
+      onconnectionstatechange?: () => void;
+      constructor() {
+        setPeerState = (state) => {
+          this.connectionState = state;
+          this.onconnectionstatechange?.();
+        };
+      }
+      addTrack() {}
+      close() {}
+    }
+    window.RTCPeerConnection = Peer as unknown as typeof RTCPeerConnection;
+    window.addEventListener("quietlink-test-drop", () =>
+      sockets.at(-1)?.close(),
+    );
+    for (const state of ["connecting", "connected"] as const) {
+      window.addEventListener(`quietlink-test-${state}`, () => {
+        setPeerState(state);
+      });
+    }
+  });
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Enable camera & microphone" })
+    .click();
+  const status = page.locator(".connection-label[role=status]");
+  await expect(status).toHaveText("Waiting for the other person");
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("quietlink-test-connecting")),
+  );
+  await expect(status).toHaveText("Connecting securely");
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("quietlink-test-connected")),
+  );
+  await expect(status).toHaveText("Connected");
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("quietlink-test-drop")),
+  );
+  await expect(status).toHaveText("Reconnecting");
+  await expect(status).toHaveText("Restoring your call");
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("quietlink-test-connecting")),
+  );
+  await expect(status).toHaveText("Restoring your call");
+  await expect(
+    page.getByRole("button", { name: "Leave", exact: true }),
+  ).toBeEnabled();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("quietlink-test-connected")),
+  );
+  await expect(status).toHaveText("Connected");
+});
