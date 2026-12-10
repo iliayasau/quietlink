@@ -243,3 +243,76 @@ for (const boundary of [
     }
   });
 }
+
+test("a short media interruption recovers without reopening signaling", async ({
+  page,
+}) => {
+  await account(page);
+  await page.clock.install();
+  let sockets = 0;
+  await page.routeWebSocket("**/api/rooms/lifecycle/signal", (socket) => {
+    sockets++;
+    socket.send(JSON.stringify({ type: "reset", epoch: 1 }));
+  });
+  await page.addInitScript(() => {
+    class TestPeer extends RTCPeerConnection {
+      private testState: RTCPeerConnectionState = "new";
+
+      override get connectionState() {
+        return this.testState;
+      }
+
+      constructor(configuration?: RTCConfiguration) {
+        super(configuration);
+        document.addEventListener("quietlink-test-peer-state", (event) => {
+          this.testState = (
+            event as CustomEvent<RTCPeerConnectionState>
+          ).detail;
+          this.dispatchEvent(new Event("connectionstatechange"));
+        });
+      }
+    }
+    window.RTCPeerConnection = TestPeer;
+  });
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Enable camera & microphone" })
+    .click();
+
+  const status = page.locator(".connection-label");
+  const localVideo = page.getByLabel("Your camera preview");
+  await expect(status).toHaveText("Waiting for the other person");
+  const cameraTrack = await localVideo.evaluateHandle(
+    (video: HTMLVideoElement) =>
+      (video.srcObject as MediaStream).getVideoTracks()[0],
+  );
+
+  const setPeerState = (state: RTCPeerConnectionState) =>
+    page.evaluate((detail) => {
+      document.dispatchEvent(
+        new CustomEvent("quietlink-test-peer-state", { detail }),
+      );
+    }, state);
+
+  await setPeerState("connected");
+  await expect(status).toHaveText("Connected");
+
+  await setPeerState("disconnected");
+  await expect(status).toHaveText("Connection interrupted");
+  await page.clock.runFor(2_000);
+
+  await setPeerState("connected");
+  await expect(status).toHaveText("Connected");
+  await page.clock.runFor(9_000);
+
+  expect(sockets).toBe(1);
+  await expect(status).toHaveText("Connected");
+  expect(
+    await localVideo.evaluate(
+      (video: HTMLVideoElement, track) =>
+        (video.srcObject as MediaStream).getVideoTracks()[0] === track &&
+        track.readyState === "live",
+      cameraTrack,
+    ),
+  ).toBe(true);
+});
