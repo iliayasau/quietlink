@@ -40,7 +40,7 @@ declare global {
   }
 }
 
-for (const status of [404, 401]) {
+for (const status of [404, 401, "leaving the room"] as const) {
   test(`late camera permission stops all tracks after ${status}`, async ({
     page,
   }) => {
@@ -66,12 +66,26 @@ for (const status of [404, 401]) {
     await expect
       .poll(() => page.evaluate(() => window.mediaTest?.tracks.length ?? 0))
       .toBe(2);
-    await page.route("**/api/rooms/lifecycle", (route) =>
-      route.fulfill({ status, json: { error: "Ended" } }),
-    );
+    if (status === "leaving the room") {
+      await page.route("**/api/rooms/lifecycle/leave", (route) => {
+        expect(route.request().method()).toBe("POST");
+        return route.fulfill({ json: {} });
+      });
+      await page.getByRole("button", { name: "Leave", exact: true }).click();
+      await expect(
+        page.getByText("You left the room. Your camera and microphone are off."),
+      ).toBeVisible();
+    } else {
+      await page.route("**/api/rooms/lifecycle", (route) =>
+        route.fulfill({ status, json: { error: "Ended" } }),
+      );
+    }
     await expect(
       page.getByRole("button", { name: "Leave", exact: true }),
     ).toHaveCount(0);
+    expect(
+      await page.evaluate(() => window.mediaTest.tracks.map((t) => t.readyState)),
+    ).toEqual(["live", "live"]);
     await page.evaluate(() => window.mediaTest.release());
     await expect
       .poll(() =>
