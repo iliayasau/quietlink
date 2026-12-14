@@ -243,3 +243,73 @@ for (const boundary of [
     }
   });
 }
+
+test("leaving during signaling retry releases media and cancels reconnection", async ({
+  page,
+}) => {
+  await account(page);
+  await page.clock.install();
+  let connections = 0;
+  let dropSignaling = async () => {};
+  await page.routeWebSocket("**/api/rooms/lifecycle/signal", (socket) => {
+    connections++;
+    socket.send(JSON.stringify({ type: "reset", epoch: 1 }));
+    dropSignaling = () =>
+      socket.close({ code: 1012, reason: "Service restart" });
+  });
+  let releaseLeave = () => {};
+  const leaveResponse = new Promise<void>((resolve) => {
+    releaseLeave = resolve;
+  });
+  let leaveRequests = 0;
+  await page.route("**/api/rooms/lifecycle/leave", async (route) => {
+    expect(route.request().method()).toBe("POST");
+    leaveRequests++;
+    await leaveResponse;
+    await route.fulfill({ json: {} });
+  });
+
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Enable camera & microphone" })
+    .click();
+  const status = page.locator(".connection-label");
+  await expect(status).toHaveText("Waiting for the other person");
+  const tracks = await page
+    .getByLabel("Your camera preview")
+    .evaluateHandle((video: HTMLVideoElement) =>
+      (video.srcObject as MediaStream).getTracks(),
+    );
+  expect(
+    await tracks.evaluate((media) => media.map((track) => track.kind).sort()),
+  ).toEqual(["audio", "video"]);
+
+  try {
+    await page.clock.pauseAt(
+      new Date((await page.evaluate(() => Date.now())) + 100),
+    );
+    await dropSignaling();
+    await expect(status).toHaveText("Reconnecting");
+    await page.getByRole("button", { name: "Leave", exact: true }).click();
+    await expect.poll(() => leaveRequests).toBe(1);
+
+    await expect
+      .poll(() =>
+        tracks.evaluate((media) => media.map((track) => track.readyState)),
+      )
+      .toEqual(["ended", "ended"]);
+    await page.clock.runFor(5_000);
+    expect(connections).toBe(1);
+    await expect(status).not.toHaveText("Reconnecting");
+  } finally {
+    releaseLeave();
+  }
+  await expect(
+    page.getByText("You left the room. Your camera and microphone are off."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Leave", exact: true }),
+  ).toHaveCount(0);
+  expect(connections).toBe(1);
+  expect(leaveRequests).toBe(1);
+});
