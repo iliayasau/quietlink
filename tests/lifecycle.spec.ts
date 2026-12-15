@@ -243,3 +243,53 @@ for (const boundary of [
     }
   });
 }
+
+test("reconnect manually after the automatic attempt ends", async ({
+  page,
+}) => {
+  await account(page);
+  const signalingPaths: string[] = [];
+  const readyEpochs: number[] = [];
+  await page.routeWebSocket("**/api/rooms/*/signal", (socket) => {
+    signalingPaths.push(new URL(socket.url()).pathname);
+    if (signalingPaths.length === 1) {
+      void socket.close({ code: 1012 });
+    } else if (signalingPaths.length === 2) {
+      void socket.close({ code: 1008 });
+    } else {
+      socket.onMessage((data) => {
+        const message = JSON.parse(data.toString());
+        if (message.type === "ready") readyEpochs.push(message.epoch);
+      });
+      socket.send(JSON.stringify({ type: "reset", epoch: 1 }));
+    }
+  });
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Enable camera & microphone" })
+    .click();
+  const status = page.locator(".connection-label");
+  await expect(status).toHaveText("Reconnecting");
+  await expect(status).toHaveText("Connection ended. Retry to reconnect.");
+  expect(signalingPaths).toHaveLength(2);
+
+  const video = page.locator("video");
+  const cameraTrack = async () =>
+    video.evaluate((element: HTMLVideoElement) => {
+      const track = (
+        element.srcObject as MediaStream | null
+      )?.getVideoTracks()[0];
+      return track ? { id: track.id, state: track.readyState } : null;
+    });
+  const before = await cameraTrack();
+  expect(before).toEqual({ id: expect.any(String), state: "live" });
+
+  await page.getByRole("button", { name: "Reconnect call" }).click();
+  await expect(status).toHaveText("Waiting for the other person");
+  await expect.poll(() => readyEpochs).toEqual([1]);
+  expect(signalingPaths).toEqual(Array(3).fill("/api/rooms/lifecycle/signal"));
+  expect(await cameraTrack()).toEqual(before);
+  await expect(
+    page.getByRole("button", { name: "Leave", exact: true }),
+  ).toBeEnabled();
+});
