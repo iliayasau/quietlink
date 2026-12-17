@@ -248,7 +248,21 @@ test("restores two-way media after the guest loses signaling", async ({
         .poll(() =>
           participant
             .locator('video[aria-label="Guest video"]')
-            .evaluate((video: HTMLVideoElement) => video.videoWidth),
+            .evaluate(async (video: HTMLVideoElement) => {
+              const initial = video.getVideoPlaybackQuality().totalVideoFrames;
+              return new Promise<number>((resolve) => {
+                const callback = video.requestVideoFrameCallback(() => {
+                  clearTimeout(deadline);
+                  resolve(
+                    video.getVideoPlaybackQuality().totalVideoFrames - initial,
+                  );
+                });
+                const deadline = setTimeout(() => {
+                  video.cancelVideoFrameCallback(callback);
+                  resolve(0);
+                }, 500);
+              });
+            }),
         )
         .toBeGreaterThan(0);
     };
