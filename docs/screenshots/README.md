@@ -1,6 +1,6 @@
 # Demo screenshots
 
-Captured on 10 October 2026 from the actual QuietLink interface in Chromium:
+Captured on 19 December 2026 from the actual QuietLink interface in Chromium:
 
 - `call-desktop.png`: 1440px viewport.
 - `call-tablet.png`: 768px viewport.
@@ -21,6 +21,9 @@ The interface is a browser screenshot, not a drawn UI or a photo montage.
 The connected state demonstrates a local automated call only: it does not
 demonstrate two real people, real cameras, separate networks, or TURN traversal.
 No production authentication, security configuration, or application code was changed.
+
+For a runner with only a loopback interface, the capture uses Chromium’s
+local-only ICE flag for the test browser. It does not change QuietLink settings.
 
 ## Reproduce
 

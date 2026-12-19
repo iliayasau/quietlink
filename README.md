@@ -2,7 +2,7 @@
 
 **A room for two.** Invitation-only video calls with OIDC identity, explicit host approval and browser-to-browser WebRTC media.
 
-![QuietLink desktop call with two fictional, AI-generated adult demo participants](https://raw.githubusercontent.com/iliayasau/quietlink/0ae6bd24b105c6b3b261c26beefcafe7dc061926/docs/screenshots/call-desktop.png)
+![QuietLink desktop call with two fictional adult demo participants](docs/screenshots/call-desktop.png)
 
 Synthetic demo participants: the portraits were generated with OpenAI imagegen.
 This is the real QuietLink interface captured during a staged local browser-to-browser call,
@@ -62,7 +62,7 @@ The suite covers Go authentication, quotas, cookie ambiguity, room access and si
 
 The [CI workflow](.github/workflows/ci.yml) runs the race detector on Linux, where a C toolchain is available. Local Windows race execution requires a separately installed C compiler. The latest repository check result is the source of truth for CI status.
 
-<img src="docs/screenshots/call-mobile.png" width="390" alt="QuietLink mobile call with fictional, AI-generated adult demo participants">
+<img src="docs/screenshots/call-mobile.png" width="390" alt="QuietLink mobile call with fictional adult demo participants">
 
 The [tablet view](docs/screenshots/call-tablet.png) and mobile view show the same
 staged local call with static generated portraits streamed over WebRTC.

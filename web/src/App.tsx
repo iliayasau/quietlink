@@ -49,7 +49,9 @@ export function App() {
   const [account, setAccount] = useState<Account | null>(null);
   const [loading, setLoading] = useState(true);
   const [restoreFailed, setRestoreFailed] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [actionPending, setActionPending] = useState(false);
+  const [previewPending, setPreviewPending] = useState(false);
+  const busy = actionPending || previewPending;
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [room, setRoom] = useState<Room | null>(null);
@@ -84,6 +86,7 @@ export function App() {
   const call = useCall(room, stream, ice, attempt);
   const stopMedia = () => {
     mediaGeneration.current++;
+    setPreviewPending(false);
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
     setStream(null);
@@ -194,7 +197,7 @@ export function App() {
   }, [room?.id]);
 
   async function run(action: () => Promise<void>) {
-    setBusy(true);
+    setActionPending(true);
     setError("");
     setNotice("");
     try {
@@ -208,41 +211,48 @@ export function App() {
         setAccount(null);
       }
     } finally {
-      setBusy(false);
+      setActionPending(false);
     }
   }
   async function preview() {
     const generation = ++mediaGeneration.current;
-    await run(async () => {
-      if (!navigator.mediaDevices?.getUserMedia)
-        throw new Error(
+    setPreviewPending(true);
+    setError("");
+    setNotice("");
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setError(
           "Camera access requires HTTPS or localhost and a supported browser.",
         );
-      try {
-        const media = await navigator.mediaDevices.getUserMedia({
-          video: {
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-            facingMode: "user",
-          },
-          audio: { echoCancellation: true, noiseSuppression: true },
-        });
-        if (!mounted.current || generation !== mediaGeneration.current) {
-          media.getTracks().forEach((track) => track.stop());
-          return;
-        }
-        streamRef.current?.getTracks().forEach((track) => track.stop());
-        streamRef.current = media;
-        setStream(media);
-        setMic(true);
-        setCamera(true);
-      } catch {
-        if (!mounted.current || generation !== mediaGeneration.current) return;
-        throw new Error(
-          "Camera or microphone unavailable. Allow access in your browser, close other camera apps, then try again.",
-        );
+        return;
       }
-    });
+      const media = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          facingMode: "user",
+        },
+        audio: { echoCancellation: true, noiseSuppression: true },
+      });
+      if (!mounted.current || generation !== mediaGeneration.current) {
+        media.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = media;
+      setStream(media);
+      setMic(true);
+      setCamera(true);
+    } catch {
+      if (!mounted.current || generation !== mediaGeneration.current) return;
+      setError(
+        "Camera or microphone unavailable. Allow access in your browser, close other camera apps, then try again.",
+      );
+    } finally {
+      if (mounted.current && generation === mediaGeneration.current) {
+        setPreviewPending(false);
+      }
+    }
   }
   function toggle(kind: "audio" | "video") {
     stream
@@ -492,7 +502,7 @@ export function App() {
                 <button
                   className="hangup"
                   onClick={() => void hangup()}
-                  disabled={busy}
+                  disabled={actionPending}
                 >
                   <PhoneOff size={19} />
                   <span>Leave</span>
