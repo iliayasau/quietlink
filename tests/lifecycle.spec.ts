@@ -40,7 +40,7 @@ declare global {
   }
 }
 
-for (const status of [404, 401]) {
+for (const status of [404, 401, "leaving the room"] as const) {
   test(`late camera permission stops all tracks after ${status}`, async ({
     page,
   }) => {
@@ -66,12 +66,26 @@ for (const status of [404, 401]) {
     await expect
       .poll(() => page.evaluate(() => window.mediaTest?.tracks.length ?? 0))
       .toBe(2);
-    await page.route("**/api/rooms/lifecycle", (route) =>
-      route.fulfill({ status, json: { error: "Ended" } }),
-    );
+    if (status === "leaving the room") {
+      await page.route("**/api/rooms/lifecycle/leave", (route) => {
+        expect(route.request().method()).toBe("POST");
+        return route.fulfill({ json: {} });
+      });
+      await page.getByRole("button", { name: "Leave", exact: true }).click();
+      await expect(
+        page.getByText("You left the room. Your camera and microphone are off."),
+      ).toBeVisible();
+    } else {
+      await page.route("**/api/rooms/lifecycle", (route) =>
+        route.fulfill({ status, json: { error: "Ended" } }),
+      );
+    }
     await expect(
       page.getByRole("button", { name: "Leave", exact: true }),
     ).toHaveCount(0);
+    expect(
+      await page.evaluate(() => window.mediaTest.tracks.map((t) => t.readyState)),
+    ).toEqual(["live", "live"]);
     await page.evaluate(() => window.mediaTest.release());
     await expect
       .poll(() =>
@@ -241,5 +255,283 @@ for (const boundary of [
           .toBe(2);
       }
     }
+  });
+}
+
+test("keeps recovery visible while the new peer connection is negotiating", async ({
+  page,
+}) => {
+  await account(page);
+  await page.routeWebSocket("**/api/rooms/lifecycle/signal", (socket) => {
+    socket.send(JSON.stringify({ type: "reset", epoch: 1 }));
+  });
+  await page.addInitScript(() => {
+    const sockets: WebSocket[] = [];
+    let setPeerState: (state: RTCPeerConnectionState) => void;
+    const NativeSocket = window.WebSocket;
+    window.WebSocket = class extends NativeSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        sockets.push(this);
+      }
+    };
+    class Peer {
+      connectionState: RTCPeerConnectionState = "new";
+      onconnectionstatechange?: () => void;
+      constructor() {
+        setPeerState = (state) => {
+          this.connectionState = state;
+          this.onconnectionstatechange?.();
+        };
+      }
+      addTrack() {}
+      close() {}
+    }
+    window.RTCPeerConnection = Peer as unknown as typeof RTCPeerConnection;
+    window.addEventListener("quietlink-test-drop", () =>
+      sockets.at(-1)?.close(),
+    );
+    for (const state of ["connecting", "connected"] as const) {
+      window.addEventListener(`quietlink-test-${state}`, () => {
+        setPeerState(state);
+      });
+    }
+  });
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Enable camera & microphone" })
+    .click();
+  const status = page.locator(".connection-label[role=status]");
+  await expect(status).toHaveText("Waiting for the other person");
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("quietlink-test-connecting")),
+  );
+  await expect(status).toHaveText("Connecting securely");
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("quietlink-test-connected")),
+  );
+  await expect(status).toHaveText("Connected");
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("quietlink-test-drop")),
+  );
+  await expect(status).toHaveText("Reconnecting");
+  await expect(status).toHaveText("Restoring your call");
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("quietlink-test-connecting")),
+  );
+  await expect(status).toHaveText("Restoring your call");
+  await expect(
+    page.getByRole("button", { name: "Leave", exact: true }),
+  ).toBeEnabled();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("quietlink-test-connected")),
+  );
+  await expect(status).toHaveText("Connected");
+});
+
+test("a short media interruption recovers without reopening signaling", async ({
+  page,
+}) => {
+  await account(page);
+  await page.clock.install();
+  let sockets = 0;
+  await page.routeWebSocket("**/api/rooms/lifecycle/signal", (socket) => {
+    sockets++;
+    socket.send(JSON.stringify({ type: "reset", epoch: 1 }));
+  });
+  await page.addInitScript(() => {
+    class TestPeer extends RTCPeerConnection {
+      private testState: RTCPeerConnectionState = "new";
+
+      override get connectionState() {
+        return this.testState;
+      }
+
+      constructor(configuration?: RTCConfiguration) {
+        super(configuration);
+        document.addEventListener("quietlink-test-peer-state", (event) => {
+          this.testState = (
+            event as CustomEvent<RTCPeerConnectionState>
+          ).detail;
+          this.dispatchEvent(new Event("connectionstatechange"));
+        });
+      }
+    }
+    window.RTCPeerConnection = TestPeer;
+  });
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Enable camera & microphone" })
+    .click();
+
+  const status = page.locator(".connection-label");
+  const localVideo = page.getByLabel("Your camera preview");
+  await expect(status).toHaveText("Waiting for the other person");
+  const cameraTrack = await localVideo.evaluateHandle(
+    (video: HTMLVideoElement) =>
+      (video.srcObject as MediaStream).getVideoTracks()[0],
+  );
+
+  const setPeerState = (state: RTCPeerConnectionState) =>
+    page.evaluate((detail) => {
+      document.dispatchEvent(
+        new CustomEvent("quietlink-test-peer-state", { detail }),
+      );
+    }, state);
+
+  await setPeerState("connected");
+  await expect(status).toHaveText("Connected");
+
+  await setPeerState("disconnected");
+  await expect(status).toHaveText("Connection interrupted");
+  await page.clock.runFor(2_000);
+
+  await setPeerState("connected");
+  await expect(status).toHaveText("Connected");
+  await page.clock.runFor(9_000);
+
+  expect(sockets).toBe(1);
+  await expect(status).toHaveText("Connected");
+  expect(
+    await localVideo.evaluate(
+      (video: HTMLVideoElement, track) =>
+        (video.srcObject as MediaStream).getVideoTracks()[0] === track &&
+        track.readyState === "live",
+      cameraTrack,
+    ),
+  ).toBe(true);
+});
+
+test("leaving during signaling retry releases media and cancels reconnection", async ({
+  page,
+}) => {
+  await account(page);
+  await page.clock.install();
+  let connections = 0;
+  let dropSignaling = async () => {};
+  await page.routeWebSocket("**/api/rooms/lifecycle/signal", (socket) => {
+    connections++;
+    socket.send(JSON.stringify({ type: "reset", epoch: 1 }));
+    dropSignaling = () =>
+      socket.close({ code: 1012, reason: "Service restart" });
+  });
+  let releaseLeave = () => {};
+  const leaveResponse = new Promise<void>((resolve) => {
+    releaseLeave = resolve;
+  });
+  let leaveRequests = 0;
+  await page.route("**/api/rooms/lifecycle/leave", async (route) => {
+    expect(route.request().method()).toBe("POST");
+    leaveRequests++;
+    await leaveResponse;
+    await route.fulfill({ json: {} });
+  });
+
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Enable camera & microphone" })
+    .click();
+  const status = page.locator(".connection-label");
+  await expect(status).toHaveText("Waiting for the other person");
+  const tracks = await page
+    .getByLabel("Your camera preview")
+    .evaluateHandle((video: HTMLVideoElement) =>
+      (video.srcObject as MediaStream).getTracks(),
+    );
+  expect(
+    await tracks.evaluate((media) => media.map((track) => track.kind).sort()),
+  ).toEqual(["audio", "video"]);
+
+  try {
+    await page.clock.pauseAt(
+      new Date((await page.evaluate(() => Date.now())) + 100),
+    );
+    await dropSignaling();
+    await expect(status).toHaveText("Reconnecting");
+    await page.getByRole("button", { name: "Leave", exact: true }).click();
+    await expect.poll(() => leaveRequests).toBe(1);
+
+    await expect
+      .poll(() =>
+        tracks.evaluate((media) => media.map((track) => track.readyState)),
+      )
+      .toEqual(["ended", "ended"]);
+    await page.clock.runFor(5_000);
+    expect(connections).toBe(1);
+    await expect(status).not.toHaveText("Reconnecting");
+  } finally {
+    releaseLeave();
+  }
+  await expect(
+    page.getByText("You left the room. Your camera and microphone are off."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Leave", exact: true }),
+  ).toHaveCount(0);
+  expect(connections).toBe(1);
+  expect(leaveRequests).toBe(1);
+});
+
+for (const firstManualFails of [false, true]) {
+  const caseName = firstManualFails
+    ? "retry an unsuccessful manual reconnect"
+    : "reconnect manually after the automatic attempt ends";
+  test(caseName, async ({ page }) => {
+    await account(page);
+    const signalingPaths: string[] = [];
+    const readyEpochs: number[] = [];
+    await page.routeWebSocket("**/api/rooms/*/signal", (socket) => {
+      signalingPaths.push(new URL(socket.url()).pathname);
+      if (signalingPaths.length === 1) {
+        void socket.close({ code: 1012 });
+      } else if (
+        signalingPaths.length === 2 ||
+        (firstManualFails && signalingPaths.length === 3)
+      ) {
+        void socket.close({ code: 1008 });
+      } else {
+        socket.onMessage((data) => {
+          const message = JSON.parse(data.toString());
+          if (message.type === "ready") readyEpochs.push(message.epoch);
+        });
+        socket.send(JSON.stringify({ type: "reset", epoch: 1 }));
+      }
+    });
+    await page.goto("/");
+    await page
+      .getByRole("button", { name: "Enable camera & microphone" })
+      .click();
+    const status = page.locator(".connection-label");
+    await expect(status).toHaveText("Reconnecting");
+    await expect(status).toHaveText("Connection ended. Retry to reconnect.");
+    expect(signalingPaths).toHaveLength(2);
+
+    const video = page.locator("video");
+    const cameraTrack = async () =>
+      video.evaluate((element: HTMLVideoElement) => {
+        const track = (
+          element.srcObject as MediaStream | null
+        )?.getVideoTracks()[0];
+        return track ? { id: track.id, state: track.readyState } : null;
+      });
+    const before = await cameraTrack();
+    expect(before).toEqual({ id: expect.any(String), state: "live" });
+
+    await page.getByRole("button", { name: "Reconnect call" }).click();
+    if (firstManualFails) {
+      await expect.poll(() => signalingPaths.length).toBe(3);
+      await expect(status).toHaveText("Connection ended. Retry to reconnect.");
+      expect(await cameraTrack()).toEqual(before);
+      await page.getByRole("button", { name: "Reconnect call" }).click();
+    }
+    await expect(status).toHaveText("Waiting for the other person");
+    await expect.poll(() => readyEpochs).toEqual([1]);
+    expect(signalingPaths).toEqual(
+      Array(firstManualFails ? 4 : 3).fill("/api/rooms/lifecycle/signal"),
+    );
+    expect(await cameraTrack()).toEqual(before);
+    await expect(
+      page.getByRole("button", { name: "Leave", exact: true }),
+    ).toBeEnabled();
   });
 }
