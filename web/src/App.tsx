@@ -621,7 +621,7 @@ export function App() {
                     ? "Your camera preview is only visible to you until your host approves."
                     : room.guest
                       ? "Two people. One conversation. Nothing to record or catch up on."
-                      : "Your invitation works once and expires after 10 minutes. You decide who comes in."}
+                      : "Your invitation works once, for up to 10 minutes or until the room ends. You decide who comes in."}
                 </p>
                 {room.role === "host" && !room.guest && !room.pending && (
                   <div className="invite-box">
