@@ -22,6 +22,16 @@ type room struct {
 	Expires        time.Time
 }
 
+func (rm *room) rotateInvite(now time.Time) string {
+	token := opaque()
+	rm.Invite = sha256.Sum256([]byte(token))
+	rm.InviteExpires = now.Add(10 * time.Minute)
+	if rm.Expires.Before(rm.InviteExpires) {
+		rm.InviteExpires = rm.Expires
+	}
+	return token
+}
+
 func asMember(ss *session) *member {
 	return &member{Session: ss.ID, Identity: ss.Identity, Name: ss.Name}
 }
@@ -88,10 +98,9 @@ func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	rm := &room{ID: opaque(), Host: asMember(ss), Expires: s.now().Add(2 * time.Hour)}
-	token := opaque()
-	rm.Invite = sha256.Sum256([]byte(token))
-	rm.InviteExpires = s.now().Add(10 * time.Minute)
+	now := s.now()
+	rm := &room{ID: opaque(), Host: asMember(ss), Expires: now.Add(2 * time.Hour)}
+	token := rm.rotateInvite(now)
 	s.rooms[rm.ID] = rm
 	reply(w, 201, map[string]any{"room": s.view(rm, ss), "invite": rm.ID + "." + token, "inviteExpiresAt": rm.InviteExpires})
 }
@@ -204,9 +213,7 @@ func (s *Server) mutateRoom(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, "This room already has a guest.")
 			return
 		}
-		token := opaque()
-		rm.Invite = sha256.Sum256([]byte(token))
-		rm.InviteExpires = s.now().Add(10 * time.Minute)
+		token := rm.rotateInvite(s.now())
 		reply(w, 200, map[string]any{"invite": rm.ID + "." + token, "inviteExpiresAt": rm.InviteExpires})
 		return
 	default:

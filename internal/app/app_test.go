@@ -141,6 +141,48 @@ func TestExpiryRejectLeaveAndLogout(t *testing.T) {
 		t.Fatal("logout retained session or room")
 	}
 }
+func TestRotatedInviteExpiresWithRoom(t *testing.T) {
+	s := testServer()
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	host, guest, other := s.testUser("host"), s.testUser("guest"), s.testUser("other")
+	for _, user := range []*session{host, guest, other} {
+		user.Expires = now.Add(3 * time.Hour)
+	}
+	id, olderToken := create(t, s, host)
+	roomExpires := s.rooms[id].Expires
+	now = roomExpires.Add(-2 * time.Minute)
+	w := request(s, host, "POST", "/api/rooms/"+id+"/invite", nil)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var fresh struct {
+		Invite          string
+		InviteExpiresAt time.Time
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &fresh); err != nil {
+		t.Fatal(err)
+	}
+	if !fresh.InviteExpiresAt.Equal(roomExpires) {
+		t.Fatalf("advertised expiration %s differs from room expiration %s", fresh.InviteExpiresAt, roomExpires)
+	}
+	token := strings.Split(fresh.Invite, ".")[1]
+	if w := join(s, other, id, olderToken); w.Code != 410 {
+		t.Fatal("replaced invite accepted", w.Code)
+	}
+	now = roomExpires.Add(-time.Second)
+	if w := join(s, guest, id, token); w.Code != 200 {
+		t.Fatal("fresh invite failed before room expiry", w.Code)
+	}
+	now = roomExpires
+	if w := request(s, guest, "GET", "/api/rooms/"+id, nil); w.Code != 404 {
+		t.Fatal("room accessible at expiry", w.Code)
+	}
+	if w := join(s, other, id, token); w.Code != 410 {
+		t.Fatal("invite accepted at room expiry", w.Code)
+	}
+}
+
 func TestOriginCSRFAndMalformedRequests(t *testing.T) {
 	s := testServer()
 	ss := s.testUser("host")
