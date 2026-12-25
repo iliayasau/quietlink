@@ -535,3 +535,52 @@ for (const firstManualFails of [false, true]) {
     ).toBeEnabled();
   });
 }
+
+test("delayed waiting snapshot cannot undo host admission", async ({
+  page,
+}) => {
+  const waiting = { ...room, status: "waiting", guest: undefined };
+  await page.route("**/api/me", (route) =>
+    route.fulfill({
+      json: {
+        name: "Jordan",
+        csrf: "test",
+        iceServers: [],
+        currentRoom: waiting,
+      },
+    }),
+  );
+  let release: () => void = () => {};
+  const delayed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let polls = 0;
+  await page.route("**/api/rooms/lifecycle", async (route) => {
+    if (++polls === 1) {
+      await delayed;
+      await route.fulfill({ json: waiting });
+    } else {
+      await route.fulfill({ json: room });
+    }
+  });
+  await page.goto("/");
+  await expect(
+    page.getByText("Your host will be right with you."),
+  ).toBeVisible();
+  await expect(page.getByText("The room is yours.")).toBeVisible();
+  const stale = page.waitForResponse("**/api/rooms/lifecycle");
+  release();
+  await (await stale).finished();
+  // Wait for the fetch continuation and React's render before the next poll.
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  await expect(page.getByText("Your host will be right with you.")).toHaveCount(
+    0,
+    { timeout: 500 },
+  );
+  await expect(page.getByText("The room is yours.")).toBeVisible();
+});

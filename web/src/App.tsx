@@ -173,13 +173,19 @@ export function App() {
   useEffect(() => {
     if (!room) return;
     let active = true;
+    let issued = 0;
+    let settled = 0;
     const timer = setInterval(() => {
+      const request = ++issued;
       void api<Room>(`/api/rooms/${room.id}`)
         .then((value) => {
-          if (active) setRoom(value);
+          if (!active || request < settled) return;
+          settled = request;
+          setRoom(value);
         })
         .catch((e) => {
-          if (!active) return;
+          if (!active || request < settled) return;
+          settled = request;
           if (e instanceof APIError && (e.status === 404 || e.status === 401)) {
             clearRoom();
             setError(e.message);
