@@ -93,7 +93,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	s.clean()
-	if !s.allowLogin(r) || len(s.transactions) >= 1000 {
+	replacing := false
+	if old != nil {
+		_, replacing = s.transactions[old.Value]
+	}
+	if !s.allowLogin(r) || (len(s.transactions) >= 1000 && !replacing) {
 		s.mu.Unlock()
 		w.Header().Set("Retry-After", "300")
 		fail(w, 429, "Sign-in is busy. Try again shortly.")
