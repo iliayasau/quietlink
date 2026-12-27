@@ -487,3 +487,44 @@ func TestOIDCLoginNoncePKCEStateExpiryAndReplay(t *testing.T) {
 		})
 	}
 }
+
+func TestWebSocketRechecksExpiryAfterUpgrade(t *testing.T) {
+	for _, expired := range []string{"room", "session"} {
+		t.Run(expired, func(t *testing.T) {
+			s := testServer()
+			host := s.testUser("host")
+			id, _ := create(t, s, host)
+			now := time.Now()
+			if expired == "room" {
+				s.rooms[id].Expires = now.Add(time.Second)
+			} else {
+				host.Expires = now.Add(time.Second)
+			}
+			var checks atomic.Int32
+			s.now = func() time.Time {
+				if checks.Add(1) == 1 {
+					return now
+				}
+				return now.Add(time.Second)
+			}
+			httpServer := httptest.NewUnstartedServer(s.Handler())
+			s.cfg.Origin = "http://" + httpServer.Listener.Addr().String()
+			httpServer.Start()
+			defer httpServer.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(httpServer.URL, "http")+"/api/rooms/"+id+"/signal", &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {httpServer.URL}, "Cookie": {"ql_session=" + host.ID}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.CloseNow()
+			_, data, err := c.Read(ctx)
+			if err == nil {
+				t.Fatalf("expired %s received signaling data: %s", expired, data)
+			}
+			if ctx.Err() != nil {
+				t.Fatal("expired signaling connection was not promptly closed")
+			}
+		})
+	}
+}
