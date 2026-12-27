@@ -179,3 +179,41 @@ func TestCookieNamesAndAmbiguity(t *testing.T) {
 		}
 	}
 }
+
+func TestLoginCanReplaceTransactionAtCapacity(t *testing.T) {
+	s := testServer()
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	for n := 0; n < 1000; n++ {
+		key := fmt.Sprintf("transaction-%d", n)
+		s.transactions[key] = transaction{State: key, Expires: now.Add(time.Minute)}
+	}
+	login := func(cookie string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/auth/login", nil)
+		if cookie != "" {
+			r.AddCookie(&http.Cookie{Name: "ql_login", Value: cookie})
+		}
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		return w
+	}
+	for _, cookie := range []string{"", "not-a-live-transaction"} {
+		if w := login(cookie); w.Code != 429 {
+			t.Fatalf("new transaction accepted at capacity: %d", w.Code)
+		}
+	}
+	w := login("transaction-0")
+	if w.Code != 302 {
+		t.Fatalf("could not restart existing sign-in at capacity: %d", w.Code)
+	}
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != "ql_login" {
+		t.Fatal("replacement login cookie missing")
+	}
+	if _, exists := s.transactions["transaction-0"]; exists {
+		t.Fatal("old transaction remains valid")
+	}
+	if _, exists := s.transactions[cookies[0].Value]; !exists || len(s.transactions) != 1000 {
+		t.Fatal("replacement broke transaction capacity or state")
+	}
+}
