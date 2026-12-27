@@ -100,6 +100,7 @@ func (s *Server) signal(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	p := &peer{make(chan wire, 32), cancel}
 	s.mu.Lock()
+	s.clean()
 	rm = s.rooms[rid]
 	ss = s.sessions[sid]
 	if rm == nil || ss == nil || rm.member(ss) == nil {
