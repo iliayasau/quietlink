@@ -584,3 +584,22 @@ test("delayed waiting snapshot cannot undo host admission", async ({
   );
   await expect(page.getByText("The room is yours.")).toBeVisible();
 });
+
+test("plain-text unauthorized response clears the saved session", async ({
+  page,
+}) => {
+  await page.addInitScript(() => sessionStorage.setItem("ql_room", "lifecycle"));
+  await page.route("**/api/me", (route) =>
+    route.fulfill({
+      status: 401,
+      contentType: "text/plain",
+      body: "Unauthorized",
+    }),
+  );
+  await page.goto("/");
+  await expect(
+    page.getByRole("link", { name: "Sign in to continue" }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  expect(await page.evaluate(() => sessionStorage.getItem("ql_room"))).toBeNull();
+});
