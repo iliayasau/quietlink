@@ -74,6 +74,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, map[string]string{"status": "ok"}) })
 	mux.HandleFunc("GET /auth/login", s.login)
 	mux.HandleFunc("GET /auth/callback", s.callback)
+	// ServeMux GET routes also match HEAD. Authentication must not mutate state on HEAD.
+	rejectAuthHead := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Allow", http.MethodGet)
+		fail(w, http.StatusMethodNotAllowed, "Method not allowed.")
+	}
+	mux.HandleFunc("HEAD /auth/login", rejectAuthHead)
+	mux.HandleFunc("HEAD /auth/callback", rejectAuthHead)
 	mux.HandleFunc("GET /api/me", s.me)
 	mux.HandleFunc("POST /api/logout", s.logout)
 	mux.HandleFunc("POST /api/rooms", s.createRoom)
