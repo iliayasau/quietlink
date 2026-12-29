@@ -36,11 +36,17 @@ export async function api<T>(
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(10000),
   });
-  const data = await response.json();
-  if (!response.ok)
+  if (!response.ok) {
+    const message = await response
+      .json()
+      .then((data) =>
+        typeof data?.error === "string" && data.error ? data.error : null,
+      )
+      .catch(() => null);
     throw new APIError(
-      data.error || "Something went wrong. Please try again.",
+      message ?? "Something went wrong. Please try again.",
       response.status,
     );
-  return data as T;
+  }
+  return (await response.json()) as T;
 }
