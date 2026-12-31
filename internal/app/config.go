@@ -38,7 +38,7 @@ func loopback(host string) bool { return host == "localhost" || host == "127.0.0
 func (c Config) Validate() error {
 	for _, raw := range []string{c.Origin, c.Issuer} {
 		u, err := url.Parse(raw)
-		if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		if err != nil || u.Host == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(raw, "#") {
 			return errors.New("valid APP_ORIGIN and OIDC_ISSUER are required")
 		}
 		if u.Scheme != "https" && !(c.Development && u.Scheme == "http" && loopback(u.Hostname())) {
