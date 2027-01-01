@@ -72,7 +72,7 @@ func parseWire(data []byte) (wire, error) {
 }
 
 func (s *Server) signal(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Origin") != s.cfg.Origin {
+	if !s.trustedOrigin(r) {
 		fail(w, 403, "Untrusted origin.")
 		return
 	}

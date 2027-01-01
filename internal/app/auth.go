@@ -213,7 +213,8 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, mutation bool
 		return nil
 	}
 	ss := s.sessions[c.Value]
-	if mutation && (r.Header.Get("Origin") != s.cfg.Origin || !equal(r.Header.Get("X-CSRF-Token"), ss.CSRF)) {
+	csrf := r.Header.Values("X-CSRF-Token")
+	if mutation && (!s.trustedOrigin(r) || len(csrf) != 1 || !equal(csrf[0], ss.CSRF)) {
 		fail(w, 403, "Request could not be verified. Refresh and try again.")
 		return nil
 	}
