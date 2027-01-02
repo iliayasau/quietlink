@@ -34,7 +34,7 @@ The race detector needs a supported C toolchain. Browser tests start the real Go
 
 ## Production configuration
 
-Register an app with your existing OIDC provider. Set its callback to `https://your-host/auth/callback`, enable authorization code with PKCE S256, and allow `openid profile`. Configure APP_ENV=production, APP_ORIGIN (HTTPS, no trailing slash), OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET where required. Supported ID-token signatures are RS256 and ES256. Never commit secrets.
+Register an app with your existing OIDC provider. Set its callback to `https://your-host/auth/callback`, enable authorization code with PKCE S256, and allow `openid profile`. Configure APP_ENV=production, APP_ORIGIN (the browser origin in lowercase, HTTPS without a trailing slash or explicit default port), OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET where required. Supported ID-token signatures are RS256 and ES256. Never commit secrets.
 
 Build the frontend and run `go build -o bin/quietlink ./cmd/quietlink`. Run the resulting binary from the repository root so web/dist is available. Place the backend behind a trusted TLS reverse proxy supporting WebSocket upgrades and idle timeouts longer than the 20-second heartbeat. Restrict backend access to the proxy. LISTEN_ADDR defaults to 127.0.0.1:8080; set explicitly for containers. Run one instance. Do not use the development launcher or fixture in production.
 
