@@ -117,6 +117,11 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
+func (s *Server) trustedOrigin(r *http.Request) bool {
+	origins := r.Header.Values("Origin")
+	return len(origins) == 1 && origins[0] == s.cfg.Origin
+}
+
 func reply(w http.ResponseWriter, code int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
