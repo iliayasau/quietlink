@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
@@ -130,14 +131,15 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	delete(s.transactions, c.Value)
 	s.mu.Unlock()
 	s.cookie(w, "ql_login", "", -1)
-	if !ok || !tx.Expires.After(s.now()) || !equal(tx.State, r.URL.Query().Get("state")) || r.URL.Query().Get("code") == "" {
+	query, queryErr := url.ParseQuery(r.URL.RawQuery)
+	if !ok || !tx.Expires.After(s.now()) || queryErr != nil || len(query["state"]) != 1 || len(query["code"]) != 1 || query.Has("error") || !equal(tx.State, query.Get("state")) || query.Get("code") == "" {
 		fail(w, 400, "Sign-in expired or was not valid. Start again.")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	ctx = oidc.ClientContext(ctx, s.httpClient)
-	token, err := s.oauth.Exchange(ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(tx.Verifier))
+	token, err := s.oauth.Exchange(ctx, query.Get("code"), oauth2.VerifierOption(tx.Verifier))
 	if err != nil {
 		fail(w, 401, "The identity provider could not complete sign-in.")
 		return
